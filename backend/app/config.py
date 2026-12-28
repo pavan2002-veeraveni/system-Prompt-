@@ -4,6 +4,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    app_env: str = "development"  # "development" | "staging" | "production"
+    log_level: str = "INFO"
     database_url: str = "postgresql+psycopg://workbench:workbench@localhost:5432/workbench"
     provider_type: str = "openai_compat"  # "openai_compat" | "fake"
     llm_base_url: str = "https://api.openai.com/v1"

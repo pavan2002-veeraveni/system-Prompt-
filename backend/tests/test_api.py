@@ -34,19 +34,48 @@ def _create_project_and_version(client, name="Demo", label="v1.0.0", text=DEFAUL
     return proj, ver_resp.json()
 
 
-def test_health_endpoint(client):
+def test_health_and_ready_endpoints(client):
     resp = client.get("/api/v1/health")
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
+    assert "environment" in body
     assert body["provider"] == "fake"
     assert "model" in body
     assert body["default_threshold"] == 0.90
+
+    ready_resp = client.get("/api/v1/ready")
+    assert ready_resp.status_code == 200
+    assert ready_resp.json()["status"] == "ready"
+    assert ready_resp.json()["database"] == "ok"
 
     files_resp = client.get("/api/v1/prompt-files")
     assert files_resp.status_code == 200
     filenames = {item["filename"] for item in files_resp.json()}
     assert {"system_v1.md", "system_v2.md", "system_weak.md"} <= filenames
+
+
+def test_ready_returns_503_when_db_unavailable():
+    from fastapi.testclient import TestClient
+
+    from app.db.session import get_db
+    from app.main import app
+
+    class BrokenSession:
+        def execute(self, _stmt):
+            raise RuntimeError("db down")
+
+    def override_broken_db():
+        yield BrokenSession()
+
+    app.dependency_overrides[get_db] = override_broken_db
+    try:
+        with TestClient(app) as tc:
+            resp = tc.get("/api/v1/ready")
+            assert resp.status_code == 503
+            assert "Database unavailable" in resp.json()["detail"]
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_project_crud_and_not_found(client):

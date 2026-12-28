@@ -1,0 +1,60 @@
+name: system-prompt-workbench-prod
+
+services:
+  db:
+    # Database is never exposed directly to the public host in production.
+    ports: !override []
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - pgdata_prod:/var/lib/postgresql/data
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  backend:
+    image: ${BACKEND_IMAGE:-system-prompt-workbench-backend:latest}
+    pull_policy: ${PULL_POLICY:-always}
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      APP_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-WARNING}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+      AUTO_SEED: ${AUTO_SEED:-false}
+      RUN_MIGRATIONS: "true"
+      RETAIN_RAW_EVIDENCE_TEXT: ${RETAIN_RAW_EVIDENCE_TEXT:-false}
+      PROVIDER_TYPE: ${PROVIDER_TYPE:-openai_compat}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://app.example.com}
+    # Backend is accessed via Nginx reverse proxy in production; optional loopback binding only.
+    ports: !override
+      - "127.0.0.1:${PROD_BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/ready', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      start_period: 25s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-system-prompt-workbench-frontend:latest}
+    pull_policy: ${PULL_POLICY:-always}
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    ports: !override
+      - "${PROD_FRONTEND_PORT:-80}:80"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+volumes:
+  pgdata_prod:

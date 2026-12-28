@@ -1,0 +1,51 @@
+name: system-prompt-workbench-staging
+
+services:
+  db:
+    ports: !override []
+    restart: unless-stopped
+    volumes:
+      - pgdata_staging:/var/lib/postgresql/data
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  backend:
+    image: ${BACKEND_IMAGE:-system-prompt-workbench-backend:latest}
+    pull_policy: ${PULL_POLICY:-always}
+    restart: unless-stopped
+    environment:
+      APP_ENV: staging
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
+      AUTO_SEED: ${AUTO_SEED:-true}
+      RUN_MIGRATIONS: "true"
+      PROVIDER_TYPE: ${PROVIDER_TYPE:-fake}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5174}
+    ports: !override
+      - "${STAGING_BACKEND_PORT:-8002}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/ready', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      start_period: 25s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-system-prompt-workbench-frontend:latest}
+    pull_policy: ${PULL_POLICY:-always}
+    restart: unless-stopped
+    ports: !override
+      - "${STAGING_FRONTEND_PORT:-5174}:80"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+volumes:
+  pgdata_staging:

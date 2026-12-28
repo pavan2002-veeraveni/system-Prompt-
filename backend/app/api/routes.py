@@ -1,6 +1,7 @@
 import hashlib
 import re
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api.schemas import (
@@ -38,9 +39,23 @@ def get_provider():
 def health():
     return {
         "status": "ok",
+        "environment": settings.app_env,
         "provider": settings.provider_type,
         "model": settings.llm_model,
         "default_threshold": settings.eval_default_threshold,
+    }
+
+
+@router.get("/ready")
+def ready(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {type(exc).__name__}") from exc
+    return {
+        "status": "ready",
+        "environment": settings.app_env,
+        "database": "ok",
     }
 
 

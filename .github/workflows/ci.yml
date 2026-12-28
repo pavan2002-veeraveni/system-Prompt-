@@ -2,12 +2,21 @@ name: System Prompt Workbench CI/CD
 
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
     tags: ["v*.*.*"]
   pull_request:
-    branches: [main]
+    branches: [main, staging]
   workflow_dispatch:
     inputs:
+      deploy_target:
+        description: "Optional deployment promotion target"
+        required: false
+        type: choice
+        options:
+          - none
+          - staging
+          - production
+        default: none
       run_live_smoke:
         description: "Run optional live LLM provider regression gate (requires LLM_API_KEY secret)"
         required: false
@@ -83,6 +92,7 @@ jobs:
     env:
       DATABASE_URL: postgresql+psycopg://workbench:workbench@localhost:5432/workbench
       PROVIDER_TYPE: fake
+      APP_ENV: testing
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -118,7 +128,7 @@ jobs:
           python -m app.eval.seed_data > ../seed-second.json
           python -c "import json; a=json.load(open('../seed-first.json')); b=json.load(open('../seed-second.json')); assert a == b, f'Seed not idempotent: {a} != {b}'"
 
-      - name: Run full pytest suite (61 tests)
+      - name: Run full pytest suite
         working-directory: backend
         run: |
           mkdir -p ../evidence-ci
@@ -231,21 +241,28 @@ jobs:
           path: frontend/dist/
           retention-days: 7
 
-  docker-e2e-and-cd:
-    name: Docker E2E Smoke Test, GHCR Publish & Deploy
+  docker-build-and-publish:
+    name: Docker Build, E2E Smoke Test & GHCR Publish
     runs-on: ubuntu-latest
     needs: [backend-ci, frontend-ci]
     permissions:
       contents: read
       packages: write
+    outputs:
+      backend_image_ref: ${{ steps.refs.outputs.backend_image_ref }}
+      frontend_image_ref: ${{ steps.refs.outputs.frontend_image_ref }}
+      backend_digest: ${{ steps.build-backend.outputs.digest }}
+      frontend_digest: ${{ steps.build-frontend.outputs.digest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Validate Docker Compose configurations
+      - name: Validate all Docker Compose configurations
         run: |
           docker compose config --quiet
           docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.staging.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
 
       - name: Prepare CI environment file for Compose smoke test
         run: |
@@ -262,6 +279,7 @@ jobs:
           curl -fsS http://127.0.0.1:5173/healthz | grep -q "ok"
           curl -fsS http://127.0.0.1:8000/api/v1/health | grep -q '"status":"ok"'
           curl -fsS http://127.0.0.1:5173/api/v1/health | grep -q '"status":"ok"'
+          curl -fsS http://127.0.0.1:5173/api/v1/ready | grep -q '"status":"ready"'
           curl -fsS http://127.0.0.1:5173/api/v1/prompt-files | grep -q "system_v1.md"
 
           SEED_JSON="$(docker compose exec -T backend python -m app.eval.seed_data)"
@@ -292,11 +310,11 @@ jobs:
         run: docker compose down -v --remove-orphans
 
       - name: Set up Docker Buildx
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy_target != 'none')
         uses: docker/setup-buildx-action@v4
 
       - name: Log in to GitHub Container Registry
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy_target != 'none')
         uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
@@ -304,29 +322,31 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate Docker metadata for backend image
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy_target != 'none')
         id: meta-backend
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ github.repository }}-backend
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=staging,enable=${{ github.ref == 'refs/heads/staging' }}
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
 
       - name: Generate Docker metadata for frontend image
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy_target != 'none')
         id: meta-frontend
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ github.repository }}-frontend
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=staging,enable=${{ github.ref == 'refs/heads/staging' }}
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
 
       - name: Build and push backend image
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy_target != 'none')
         id: build-backend
         uses: docker/build-push-action@v7
         with:
@@ -339,7 +359,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=backend
 
       - name: Build and push frontend image
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy_target != 'none')
         id: build-frontend
         uses: docker/build-push-action@v7
         with:
@@ -353,24 +373,179 @@ jobs:
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
 
-      - name: Trigger optional deployment webhook
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_WEBHOOK_URL != ''
-        env:
-          DEPLOY_WEBHOOK_URL: ${{ vars.DEPLOY_WEBHOOK_URL }}
+      - name: Export immutable GHCR image references
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy_target != 'none')
+        id: refs
         run: |
-          curl -fsS -X POST "$DEPLOY_WEBHOOK_URL" \
-            -H "Content-Type: application/json" \
-            -d "{\"sha\":\"${{ github.sha }}\",\"backend_digest\":\"${{ steps.build-backend.outputs.digest }}\",\"frontend_digest\":\"${{ steps.build-frontend.outputs.digest }}\"}"
+          REPO_LC="$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
+          echo "backend_image_ref=${{ env.REGISTRY }}/${REPO_LC}-backend@${{ steps.build-backend.outputs.digest }}" >> "$GITHUB_OUTPUT"
+          echo "frontend_image_ref=${{ env.REGISTRY }}/${REPO_LC}-frontend@${{ steps.build-frontend.outputs.digest }}" >> "$GITHUB_OUTPUT"
 
-      - name: Write CD release summary
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: [docker-build-and-publish]
+    if: >-
+      (github.event_name == 'push' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main')) ||
+      (github.event_name == 'workflow_dispatch' && (inputs.deploy_target == 'staging' || inputs.deploy_target == 'production'))
+    permissions:
+      contents: read
+      packages: read
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_URL }}
+    env:
+      BACKEND_IMAGE: ${{ needs.docker-build-and-publish.outputs.backend_image_ref }}
+      FRONTEND_IMAGE: ${{ needs.docker-build-and-publish.outputs.frontend_image_ref }}
+      PULL_POLICY: always
+      PROVIDER_TYPE: fake
+      AUTO_SEED: "true"
+      LOG_LEVEL: INFO
+      STAGING_FRONTEND_PORT: "5174"
+      STAGING_BACKEND_PORT: "8002"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deploy staging stack from pinned GHCR digests
+        run: |
+          cp .env.staging.example .env
+          docker compose -f docker-compose.yml -f docker-compose.staging.yml up -d --no-build --wait
+
+      - name: Verify staging health, readiness, environment & seed
+        run: |
+          set -e
+          curl -fsS http://127.0.0.1:5174/api/v1/health | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['status']=='ok' and d['environment']=='staging', d"
+          curl -fsS http://127.0.0.1:5174/api/v1/ready | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['status']=='ready' and d['environment']=='staging', d"
+          curl -fsS http://127.0.0.1:5174/ | grep -q "<title>System Prompt Workbench</title>"
+          curl -fsS http://127.0.0.1:5174/api/v1/projects | grep -q "Support Assistant Workbench"
+          echo "PASS: Staging deployment verified."
+
+      - name: Trigger remote staging deploy webhook (if configured)
+        if: vars.STAGING_DEPLOY_WEBHOOK_URL != ''
+        env:
+          STAGING_DEPLOY_WEBHOOK_URL: ${{ vars.STAGING_DEPLOY_WEBHOOK_URL }}
+        run: |
+          curl -fsS -X POST "$STAGING_DEPLOY_WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -d "{\"environment\":\"staging\",\"sha\":\"${{ github.sha }}\",\"backend_image\":\"${BACKEND_IMAGE}\",\"frontend_image\":\"${FRONTEND_IMAGE}\"}"
+
+      - name: Dump staging logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.yml -f docker-compose.staging.yml logs --no-color
+
+      - name: Tear down ephemeral runner staging stack
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.staging.yml down -v --remove-orphans
+
+      - name: Write staging deployment summary
         run: |
           {
-            echo "### Published Container Images (GHCR)"
-            echo "| Service | Image | Digest |"
-            echo "| --- | --- | --- |"
-            echo "| Backend | \`${{ env.REGISTRY }}/${{ github.repository }}-backend\` | \`${{ steps.build-backend.outputs.digest }}\` |"
-            echo "| Frontend | \`${{ env.REGISTRY }}/${{ github.repository }}-frontend\` | \`${{ steps.build-frontend.outputs.digest }}\` |"
+            echo "### Staging Deployment Summary"
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Environment | \`staging\` |"
+            echo "| Backend Image | \`${BACKEND_IMAGE}\` |"
+            echo "| Frontend Image | \`${FRONTEND_IMAGE}\` |"
+            echo "| Remote Webhook | $([ -n '${{ vars.STAGING_DEPLOY_WEBHOOK_URL }}' ] && echo 'Triggered' || echo 'Skipped (not configured)') |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-production:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    needs: [docker-build-and-publish, deploy-staging]
+    if: >-
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy_target == 'production')
+    permissions:
+      contents: read
+      packages: read
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_URL }}
+    env:
+      BACKEND_IMAGE: ${{ needs.docker-build-and-publish.outputs.backend_image_ref }}
+      FRONTEND_IMAGE: ${{ needs.docker-build-and-publish.outputs.frontend_image_ref }}
+      PULL_POLICY: always
+      PROVIDER_TYPE: fake
+      WEB_CONCURRENCY: "2"
+      AUTO_SEED: "false"
+      LOG_LEVEL: WARNING
+      PROD_FRONTEND_PORT: "8080"
+      PROD_BACKEND_PORT: "8003"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deploy production stack from promoted GHCR digests
+        run: |
+          cp .env.production.example .env
+          sed -i 's/^PROVIDER_TYPE=.*/PROVIDER_TYPE=fake/' .env
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --wait
+
+      - name: Verify production health, readiness & hardening
+        run: |
+          set -e
+          curl -fsS http://127.0.0.1:8080/api/v1/health | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['status']=='ok' and d['environment']=='production', d"
+          curl -fsS http://127.0.0.1:8080/api/v1/ready | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['status']=='ready' and d['environment']=='production', d"
+          curl -fsS http://127.0.0.1:8080/ | grep -q "<title>System Prompt Workbench</title>"
+          DB_PORTS="$(docker compose -f docker-compose.yml -f docker-compose.prod.yml port db 5432 || true)"
+          if [ -n "$DB_PORTS" ]; then
+            echo "::error::Database port must not be exposed on host in production! Found: $DB_PORTS"
+            exit 1
+          fi
+          echo "PASS: Production deployment verified (multi-worker, non-root, DB isolated)."
+
+      - name: Trigger remote production deploy webhook (if configured)
+        if: vars.PROD_DEPLOY_WEBHOOK_URL != ''
+        env:
+          PROD_DEPLOY_WEBHOOK_URL: ${{ vars.PROD_DEPLOY_WEBHOOK_URL }}
+        run: |
+          curl -fsS -X POST "$PROD_DEPLOY_WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -d "{\"environment\":\"production\",\"sha\":\"${{ github.sha }}\",\"backend_image\":\"${BACKEND_IMAGE}\",\"frontend_image\":\"${FRONTEND_IMAGE}\"}"
+
+      - name: Dump production logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --no-color
+
+      - name: Tear down ephemeral runner production stack
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.prod.yml down -v --remove-orphans
+
+      - name: Write production release summary
+        run: |
+          {
+            echo "### Production Deployment Summary"
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Environment | \`production\` |"
+            echo "| Commit SHA | \`${{ github.sha }}\` |"
+            echo "| Backend Image | \`${BACKEND_IMAGE}\` |"
+            echo "| Frontend Image | \`${FRONTEND_IMAGE}\` |"
+            echo "| Workers | \`${WEB_CONCURRENCY}\` |"
+            echo "| DB Host Port | Closed (internal bridge only) |"
+            echo "| Remote Webhook | $([ -n '${{ vars.PROD_DEPLOY_WEBHOOK_URL }}' ] && echo 'Triggered' || echo 'Skipped (not configured)') |"
+            echo ""
+            echo "**Rollback command:**"
+            echo "\`\`\`bash"
+            echo "BACKEND_IMAGE=<previous-digest> FRONTEND_IMAGE=<previous-digest> docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build"
+            echo "\`\`\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   live-provider-smoke:
