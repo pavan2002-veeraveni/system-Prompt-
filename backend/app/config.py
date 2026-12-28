@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     eval_max_input_tokens: int = 4096
     eval_default_threshold: float = 0.90
     retain_raw_evidence_text: bool = False
+    auto_init_db: bool = False
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
 

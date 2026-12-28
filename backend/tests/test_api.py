@@ -78,6 +78,15 @@ def test_ready_returns_503_when_db_unavailable():
         app.dependency_overrides.clear()
 
 
+def test_normalize_database_url():
+    from app.db.session import normalize_database_url
+
+    assert normalize_database_url("postgres://u:p@h/db") == "postgresql+psycopg://u:p@h/db"
+    assert normalize_database_url("postgresql://u:p@h/db?sslmode=require") == "postgresql+psycopg://u:p@h/db?sslmode=require"
+    assert normalize_database_url("postgresql+psycopg://u:p@h/db") == "postgresql+psycopg://u:p@h/db"
+    assert normalize_database_url("sqlite:///./local.db") == "sqlite:///./local.db"
+
+
 def test_project_crud_and_not_found(client):
     p1 = client.post("/api/v1/projects", json={"name": "  Alpha Project  "})
     assert p1.status_code == 201

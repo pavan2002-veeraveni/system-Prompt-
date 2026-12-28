@@ -23,6 +23,10 @@ frontend/dist/
 coverage/
 *.log
 
-# OS / IDE
+# OS / IDE / Vercel
 .DS_Store
 Thumbs.db
+.vercel/
+
+.vercel
+.env*
