@@ -17,13 +17,24 @@ logger = logging.getLogger("workbench.main")
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     if settings.auto_init_db:
+        from sqlalchemy import text
+        from sqlalchemy.exc import IntegrityError
+
         from app.db.models import Base
-        from app.db.session import engine
+        from app.db.session import DATABASE_URL, engine
         from app.eval.seed_data import seed
 
         logger.info("AUTO_INIT_DB=true: ensuring schema and default seed data exist.")
-        Base.metadata.create_all(engine)
-        seed()
+        if DATABASE_URL.startswith("postgresql"):
+            with engine.begin() as conn:
+                conn.execute(text("SELECT pg_advisory_xact_lock(505001)"))
+                Base.metadata.create_all(conn)
+        else:
+            Base.metadata.create_all(engine)
+        try:
+            seed()
+        except IntegrityError:
+            logger.info("Default seed already initialized by another worker.")
     yield
 
 
