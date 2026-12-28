@@ -1,0 +1,15 @@
+.git/
+.github/
+docs/
+evidence/
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite3
+**/__pycache__/
+**/node_modules/
+**/dist/
+**/.pytest_cache/
+**/.ruff_cache/
+**/.venv/
