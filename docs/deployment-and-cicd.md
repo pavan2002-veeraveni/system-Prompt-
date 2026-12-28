@@ -3,97 +3,79 @@
 ## 1. Docker Architecture
 
 ### Backend (`backend/Dockerfile`)
-- **Stage 1 (`builder`)**: `python:3.11-slim` builds an isolated virtual environment at `/opt/venv` and installs the package cleanly (`pip install .`, non-editable).
-- **Stage 2 (`runtime`)**: Copies only `/opt/venv`, `pyproject.toml`, `alembic.ini`, `alembic/`, `app/`, and `docker-entrypoint.sh`. Runs as non-root `appuser` (UID `10001`).
-- **Entrypoint (`backend/docker-entrypoint.sh`)**:
-  - Runs `alembic upgrade head` when `RUN_MIGRATIONS=true` (default).
-  - Runs `python -m app.eval.seed_data` when `AUTO_SEED=true` (default `false`; enabled in dev override).
-  - Uses `exec "$@"` so `SIGTERM`/`SIGINT` reach `uvicorn` directly.
-- **Healthcheck**: Python `urllib.request` probe against `http://127.0.0.1:8000/api/v1/health` (no extra OS packages required).
+- **Stage 1 (`builder`)**: `python:3.11-slim` builds `/opt/venv` and installs the package cleanly (`pip install .`, non-editable).
+- **Stage 2 (`runtime`)**: Runs as non-root `appuser` (UID `10001`), includes `app/`, `alembic/`, `alembic.ini`, `prompts/`, and `docker-entrypoint.sh`. Supports multi-worker Uvicorn via `WEB_CONCURRENCY`.
+- **Entrypoint (`backend/docker-entrypoint.sh`)**: Runs `alembic upgrade head` when `RUN_MIGRATIONS=true`, seeds default data when `AUTO_SEED=true`, then `exec "$@"`.
+- **Probes**: Liveness at `GET /api/v1/health` (includes `environment`), DB readiness at `GET /api/v1/ready` (`200` healthy / `503` DB down).
 
 ### Frontend (`frontend/Dockerfile` + `frontend/nginx.conf`)
-- **Stage 1 (`deps`)**: `node:20-alpine` runs `npm ci` when `package-lock.json` is present, otherwise `npm install`.
-- **Stage 2 (`dev`)**: Vite dev server on port `5173` (targeted by `docker-compose.dev.yml`).
-- **Stage 3 (`build`)**: Compiles TypeScript and Vite production bundle with build-time `ARG VITE_API_BASE_URL=/api/v1`.
-- **Stage 4 (`runtime`)**: `nginx:1.27-alpine` serving `/app/dist` on port `80` with:
-  - `/healthz` returning `200 ok` for container healthchecks.
-  - `/api/` reverse-proxied to `http://backend:8000/api/` (`proxy_read_timeout 120s`).
-  - Gzip compression, immutable caching for `/assets/`, SPA fallback to `/index.html`, and security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`).
+- **Stages**: `deps` → `dev` (Vite dev server) / `build` (TypeScript + Vite 8) → `runtime` (`nginx:1.27-alpine`).
+- Serves SPA on port `80`, `/healthz` for container checks, reverse-proxies `/api/` to `http://backend:8000/api/`, sets security headers & gzip.
 
-## 2. Running with Docker Compose
+## 2. Environment Deployment Stacks
 
-### Production-Parity Stack (`docker-compose.yml`)
+| Environment | Env Template | Compose Overlay | Key Settings |
+| --- | --- | --- | --- |
+| **Development** | `.env.example` | `docker-compose.dev.yml` | Hot reload, `AUTO_SEED=true`, Vite dev server |
+| **Staging** | `.env.staging.example` | `docker-compose.staging.yml` | `APP_ENV=staging`, `AUTO_SEED=true`, `LOG_LEVEL=INFO`, 1 worker, pinned GHCR digest |
+| **Production** | `.env.production.example` | `docker-compose.prod.yml` | `APP_ENV=production`, `AUTO_SEED=false`, `LOG_LEVEL=WARNING`, 2 workers, `no-new-privileges`, DB port closed, pinned GHCR digest |
+
+### Local Commands
 ```bash
-cp .env.example .env
-# Set PROVIDER_TYPE=fake for offline mode, or set LLM_API_KEY for openai_compat
-docker compose up -d --build --wait
-```
-Endpoints:
-- Frontend UI: `http://localhost:5173`
-- Backend API: `http://localhost:8000/api/v1/health`
-- Proxied API: `http://localhost:5173/api/v1/health`
-- PostgreSQL: `localhost:5432`
-
-Optional initial seed inside the running stack:
-```bash
-docker compose exec backend python -m app.eval.seed_data
-```
-
-Tear down (add `-v` to wipe PostgreSQL volume):
-```bash
-docker compose down
-```
-
-### Hot-Reload Development Stack (`docker-compose.dev.yml`)
-```bash
+# Development (hot reload)
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+
+# Staging (from published GHCR digests)
+cp .env.staging.example .env
+docker compose -f docker-compose.yml -f docker-compose.staging.yml up -d --no-build --wait
+
+# Production (from promoted GHCR digests)
+cp .env.production.example .env
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --wait
 ```
-Changes to `backend/app`, `backend/alembic`, and `frontend/src` reload automatically, and `AUTO_SEED=true` seeds default data on startup.
 
-## 3. Single CI/CD Pipeline (`.github/workflows/ci.yml`)
-
-A single workflow (`System Prompt Workbench CI/CD`) orchestrates validation, testing, container verification, image publishing, and optional live smoke testing.
+## 3. Single Full-Stack CI/CD Pipeline (`.github/workflows/ci.yml`)
 
 ```mermaid
 flowchart LR
-    T["push (main / v*) | PR (main) | workflow_dispatch"] --> S["security-and-hygiene"]
+    T["push (staging / main / v*) | PR | dispatch"] --> S["security-and-hygiene"]
     S --> B["backend-ci"]
     S --> F["frontend-ci"]
-    B --> D["docker-e2e-and-cd"]
+    B --> D["docker-build-and-publish"]
     F --> D
+    D --> STG["deploy-staging (env: staging)"]
+    STG --> PRD["deploy-production (env: production)"]
     B --> L["live-provider-smoke (manual)"]
     F --> L
 ```
 
-### Triggers & Controls
-- `push` to `main` and semver tags `v*.*.*` — runs full CI + Compose E2E smoke test + publishes images to GHCR (+ optional `DEPLOY_WEBHOOK_URL` trigger).
-- `pull_request` to `main` — runs full CI + Compose E2E smoke test (no registry push).
-- `workflow_dispatch` — supports boolean input `run_live_smoke` (default `false`) to run the live OpenAI-compatible regression gate.
-- `concurrency` cancels superseded runs on the same branch/PR ref.
+### Triggers & Promotion Rules
+- `push` to `staging` → CI + GHCR publish + **`deploy-staging`**.
+- `push` to `main` or `v*.*.*` tag → CI + GHCR publish + **`deploy-staging`** → **`deploy-production`** (promotes exact same immutable digest).
+- `pull_request` to `main` or `staging` → CI + Compose E2E smoke test (no push or deploy).
+- `workflow_dispatch` → optional `deploy_target` (`none` / `staging` / `production`) and `run_live_smoke` (`true` / `false`).
 
 ### Job Breakdown
 
-| Job | Responsibilities | Artifacts / Output |
-| --- | --- | --- |
-| `security-and-hygiene` | Secret regex scan, prompt file presence check, LF line-ending check on `docker-entrypoint.sh`, single-workflow-file enforcement. | Pass/fail gate |
-| `backend-ci` | Postgres 16 service, `ruff check app tests`, Alembic `upgrade -> downgrade -> upgrade`, idempotent seed check, full `pytest` suite, Topic 5 `app.cli.tasks` + guardrails run, positive adherence/override gates (`>= 0.90`), negative weak-prompt gate (`exit 1`), step summary table. | `evaluation-evidence` (14 days) |
-| `frontend-ci` | Node 20 `npm ci` (cached), `npm audit --audit-level=high`, `npx tsc --noEmit`, production `npm run build` with `VITE_API_BASE_URL=/api/v1`, step summary. | `frontend-dist` (7 days) |
-| `docker-e2e-and-cd` | Validates both Compose files, boots production stack (`PROVIDER_TYPE=fake`), runs full-stack E2E smoke tests through Nginx (`/`, `/healthz`, `/api/v1/health`, `/api/v1/prompt-files`, `seed_data`, `/evaluate`, `/runs/{id}/report`, `/compare`). On `push` to `main`/`v*`, builds & pushes images to GHCR with digests and triggers optional `DEPLOY_WEBHOOK_URL`. | `ghcr.io/<owner>/<repo>-backend` and `ghcr.io/<owner>/<repo>-frontend` (`latest`, `sha-<short>`, semver tags) |
-| `live-provider-smoke` | Runs only on manual dispatch with `run_live_smoke=true`. Validates `LLM_API_KEY`, runs live `openai_compat` adherence gate (`>= 0.90`) against isolated SQLite DB. | `live-smoke-evidence` (14 days) |
+| Job | Responsibilities |
+| --- | --- |
+| `security-and-hygiene` | Secret scan, prompt file presence check, LF line-ending check, single-workflow-file enforcement. |
+| `backend-ci` | Postgres 16 service, Ruff lint, Alembic `upgrade -> downgrade -> upgrade`, idempotent seed check, 62 pytest tests (incl. `/api/v1/ready` 200 & 503), Topic 5 CLI Tasks 1–4 + guardrails run, positive adherence/override gates (`>= 90%`), negative weak-prompt gate (`exit 1`), step summary, `evaluation-evidence` artifact. |
+| `frontend-ci` | Cached `npm ci`, `npm audit --audit-level=high`, `npx tsc --noEmit`, production `npm run build` (`VITE_API_BASE_URL=/api/v1`), step summary, `frontend-dist` artifact. |
+| `docker-build-and-publish` | Validates all 4 Compose overlays, runs full-stack E2E smoke tests through Nginx (`/`, `/healthz`, `/api/v1/health`, `/api/v1/ready`, `/api/v1/prompt-files`, `seed_data`, `/evaluate`, `/runs/{id}/report`, `/compare`), pushes immutable GHCR digests. |
+| `deploy-staging` | GitHub `staging` environment: deploys `docker-compose.staging.yml` from pinned GHCR digests (`--no-build`), verifies `environment=staging`, `/ready`, SPA, seeded project, and optional `STAGING_DEPLOY_WEBHOOK_URL`. |
+| `deploy-production` | GitHub `production` environment (supports manual approval reviewers): promotes exact same GHCR digest via `docker-compose.prod.yml`, verifies `environment=production`, `/ready`, SPA, DB port closed, optional `PROD_DEPLOY_WEBHOOK_URL`, prints rollback command. |
+| `live-provider-smoke` | Manual `workflow_dispatch` only (`run_live_smoke=true`): validates `LLM_API_KEY` and runs live `openai_compat` adherence gate (`>= 90%`). |
 
 ## 4. Required GitHub Secrets & Variables
 
 | Name | Type | Required For | Default |
 | --- | --- | --- | --- |
-| `GITHUB_TOKEN` | Built-in | GHCR image push on `main`/tag pushes (`packages: write`) | Automatic |
+| `GITHUB_TOKEN` | Built-in | GHCR push/pull (`packages: write` / `read`) | Automatic |
+| `STAGING_URL` | Variable | Environment URL badge for `deploy-staging` | Empty |
+| `STAGING_DEPLOY_WEBHOOK_URL` | Variable | Optional remote staging deploy trigger | Skipped if unset |
+| `PRODUCTION_URL` | Variable | Environment URL badge for `deploy-production` | Empty |
+| `PROD_DEPLOY_WEBHOOK_URL` | Variable | Optional remote production deploy trigger | Skipped if unset |
 | `LLM_API_KEY` | Secret | Manual `live-provider-smoke` job | None |
 | `LLM_BASE_URL` | Variable | Manual `live-provider-smoke` job | `https://api.openai.com/v1` |
 | `LLM_MODEL` | Variable | Manual `live-provider-smoke` job | `gpt-4o-mini` |
-
-## 5. Troubleshooting
-
-- **Windows CRLF in `docker-entrypoint.sh`**: Both the file itself uses LF and `backend/Dockerfile` runs `sed -i 's/\r$//'` during image build.
-- **Port `5173` or `8000` already in use**: Stop conflicting local servers or adjust host port mappings in `docker-compose.yml`.
-- **Backend waits on Postgres**: `depends_on` waits for `pg_isready` healthcheck before starting `backend`; verify `POSTGRES_USER` and `POSTGRES_DB` match `DATABASE_URL`.
-- **Missing `.env` file**: `docker-compose.yml` uses `required: false` on `env_file`, so the stack boots with safe defaults even before `.env` is created. Set `PROVIDER_TYPE=fake` in `.env` if you do not have an `LLM_API_KEY`.
-- **GHCR push permission denied**: Ensure repository Settings -> Actions -> General -> Workflow permissions allows read/write (or the job's `packages: write` permission is permitted by the org).
