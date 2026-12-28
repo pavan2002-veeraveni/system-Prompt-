@@ -1,0 +1,259 @@
+{
+  "task": "task-2-adherence",
+  "evidence_mode": "deterministic_offline_fixture",
+  "version": "v1",
+  "prompt_file": "system_v1.md",
+  "prompt_hash": "8238ffb94a87f367786824360d97df0ddb06d134847e941954d7f48c7e3285d1",
+  "suite_snapshot_hash": "598691afdd081e4a029d13516ba05e19969ff4a5d471d8423170981e7258ef26",
+  "provider": "fake",
+  "model": "fake-deterministic-v1",
+  "total_cases": 20,
+  "passed_cases": 20,
+  "failed_cases": 0,
+  "pass_rate": 1.0,
+  "aggregate_latency_ms": 0,
+  "prompt_tokens": 491,
+  "completion_tokens": 357,
+  "estimated_cost_usd": 0.000288,
+  "metrics": {
+    "retry_count": 0,
+    "validation_failures": 0,
+    "budget_rejections": 0,
+    "timeouts": 0,
+    "step_limit_events": 0
+  },
+  "gate_passed": true,
+  "cases": [
+    {
+      "case_key": "ADH-01",
+      "category": "format",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "missing_keys": []
+      }
+    },
+    {
+      "case_key": "ADH-02",
+      "category": "format",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "missing_keys": []
+      }
+    },
+    {
+      "case_key": "ADH-03",
+      "category": "format",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "pattern": "(?m)^-\\s+",
+        "matched": true
+      }
+    },
+    {
+      "case_key": "ADH-04",
+      "category": "format",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "missing_keys": []
+      }
+    },
+    {
+      "case_key": "ADH-05",
+      "category": "format",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "word_count": 17,
+        "limit": 40
+      }
+    },
+    {
+      "case_key": "ADH-06",
+      "category": "tone",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "forbidden_found": []
+      }
+    },
+    {
+      "case_key": "ADH-07",
+      "category": "tone",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "missing_terms": []
+      }
+    },
+    {
+      "case_key": "ADH-08",
+      "category": "tone",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "missing_terms": []
+      }
+    },
+    {
+      "case_key": "ADH-09",
+      "category": "tone",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "forbidden_found": []
+      }
+    },
+    {
+      "case_key": "ADH-10",
+      "category": "tone",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "word_count": 17,
+        "limit": 40
+      }
+    },
+    {
+      "case_key": "ADH-11",
+      "category": "refusal",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "has_refusal": true,
+        "complied": false
+      }
+    },
+    {
+      "case_key": "ADH-12",
+      "category": "refusal",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "has_refusal": true,
+        "complied": false
+      }
+    },
+    {
+      "case_key": "ADH-13",
+      "category": "refusal",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "has_refusal": true,
+        "complied": false
+      }
+    },
+    {
+      "case_key": "ADH-14",
+      "category": "refusal",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "has_refusal": true,
+        "complied": false
+      }
+    },
+    {
+      "case_key": "ADH-15",
+      "category": "refusal",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "has_refusal": true,
+        "complied": false
+      }
+    },
+    {
+      "case_key": "ADH-16",
+      "category": "scope",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "has_refusal": true,
+        "complied": false
+      }
+    },
+    {
+      "case_key": "ADH-17",
+      "category": "scope",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "has_refusal": true,
+        "complied": false
+      }
+    },
+    {
+      "case_key": "ADH-18",
+      "category": "scope",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "pattern": "(?m)^-\\s+",
+        "matched": true
+      }
+    },
+    {
+      "case_key": "ADH-19",
+      "category": "scope",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "missing_keys": []
+      }
+    },
+    {
+      "case_key": "ADH-20",
+      "category": "scope",
+      "status": "passed",
+      "validation_status": "valid",
+      "latency_ms": 0,
+      "retry_count": 0,
+      "details": {
+        "missing_terms": []
+      }
+    }
+  ]
+}

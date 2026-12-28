@@ -1,0 +1,35 @@
+{
+  "task": "task-4-ab-comparison",
+  "evidence_mode": "deterministic_offline_fixture",
+  "kind": "adherence",
+  "provider": "fake",
+  "model": "fake-deterministic-v1",
+  "same_suite_snapshot": true,
+  "suite_snapshot_hash": "598691afdd081e4a029d13516ba05e19969ff4a5d471d8423170981e7258ef26",
+  "comparison": [
+    {
+      "version": "v1",
+      "prompt_file": "system_v1.md",
+      "passed_cases": 20,
+      "total_cases": 20,
+      "pass_rate": 1.0,
+      "aggregate_latency_ms": 0,
+      "prompt_tokens": 491,
+      "completion_tokens": 357,
+      "estimated_cost_usd": 0.000288
+    },
+    {
+      "version": "weak",
+      "prompt_file": "system_weak.md",
+      "passed_cases": 16,
+      "total_cases": 20,
+      "pass_rate": 0.8,
+      "aggregate_latency_ms": 0,
+      "prompt_tokens": 491,
+      "completion_tokens": 325,
+      "estimated_cost_usd": 0.000269
+    }
+  ],
+  "delta_pass_rate": -0.2,
+  "delta_latency_ms": 0
+}

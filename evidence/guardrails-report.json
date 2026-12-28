@@ -1,0 +1,72 @@
+{
+  "task": "guardrails-verification",
+  "guardrails": {
+    "retry": {
+      "passed": 1,
+      "aggregate_latency_ms": 776,
+      "backoff_delays_s": [
+        0.25,
+        0.5
+      ],
+      "metrics": {
+        "retry_count": 2,
+        "validation_failures": 0,
+        "budget_rejections": 0,
+        "timeouts": 0,
+        "step_limit_events": 0
+      }
+    },
+    "timeout": {
+      "status": "error",
+      "duration_ms": 150,
+      "timeout_s": 0.1,
+      "metrics": {
+        "retry_count": 0,
+        "validation_failures": 0,
+        "budget_rejections": 0,
+        "timeouts": 1,
+        "step_limit_events": 0
+      }
+    },
+    "validation_quarantine": {
+      "validation_status": "quarantined",
+      "details": {
+        "reason": "invalid_json"
+      },
+      "metrics": {
+        "retry_count": 0,
+        "validation_failures": 1,
+        "budget_rejections": 0,
+        "timeouts": 0,
+        "step_limit_events": 0
+      }
+    },
+    "token_budget": {
+      "details": {
+        "reason": "budget_exceeded",
+        "estimated_tokens": 127
+      },
+      "metrics": {
+        "retry_count": 0,
+        "validation_failures": 0,
+        "budget_rejections": 1,
+        "timeouts": 0,
+        "step_limit_events": 0
+      }
+    },
+    "step_limit": {
+      "passed": 1,
+      "failed": 1,
+      "stopped_details": {
+        "reason": "step_limit_exceeded"
+      },
+      "metrics": {
+        "retry_count": 0,
+        "validation_failures": 0,
+        "budget_rejections": 0,
+        "timeouts": 0,
+        "step_limit_events": 1
+      }
+    }
+  }
+}

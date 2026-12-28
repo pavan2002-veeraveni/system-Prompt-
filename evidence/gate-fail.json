@@ -1,0 +1,19 @@
+{
+  "evidence_mode": "deterministic_offline_fixture",
+  "run_id": "c51e91c7-1b98-4fbe-ad0d-3a8aaeb29be8",
+  "kind": "adherence",
+  "provider": "fake",
+  "model": "fake-deterministic-v1",
+  "pass_rate": 0.8,
+  "threshold": 0.9,
+  "passed_cases": 16,
+  "total_cases": 20,
+  "metrics": {
+    "retry_count": 0,
+    "validation_failures": 4,
+    "budget_rejections": 0,
+    "timeouts": 0,
+    "step_limit_events": 0
+  },
+  "gate_passed": false
+}
