@@ -504,9 +504,10 @@ jobs:
           curl -fsS http://127.0.0.1:8080/api/v1/health | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['status']=='ok' and d['environment']=='production', d"
           curl -fsS http://127.0.0.1:8080/api/v1/ready | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['status']=='ready' and d['environment']=='production', d"
           curl -fsS http://127.0.0.1:8080/ | grep -q "<title>System Prompt Workbench</title>"
-          DB_PORTS="$(docker compose -f docker-compose.yml -f docker-compose.prod.yml port db 5432 || true)"
-          if [ -n "$DB_PORTS" ]; then
-            echo "::error::Database port must not be exposed on host in production! Found: $DB_PORTS"
+          DB_CID="$(docker compose -f docker-compose.yml -f docker-compose.prod.yml ps -q db)"
+          DB_BIND="$(docker inspect --format '{{with index .NetworkSettings.Ports "5432/tcp"}}{{range .}}{{.HostIp}}:{{.HostPort}}{{end}}{{end}}' "$DB_CID")"
+          if [ -n "$DB_BIND" ]; then
+            echo "::error::Database port must not be exposed on host in production! Found: $DB_BIND"
             exit 1
           fi
           echo "PASS: Production deployment verified (multi-worker, non-root, DB isolated)."
