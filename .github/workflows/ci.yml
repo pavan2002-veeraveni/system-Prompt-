@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       run_live_smoke:
-        description: "Run optional live provider smoke gate (requires LLM_API_KEY secret)"
+        description: "Run optional live LLM provider regression gate (requires LLM_API_KEY secret)"
         required: false
         type: boolean
         default: false
@@ -27,9 +27,45 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
+  security-and-hygiene:
+    name: Security Scan & Repo Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify no hardcoded API keys in source
+        run: |
+          if grep -rnE "sk-[A-Za-z0-9]{20,}" backend/app frontend/src backend/prompts; then
+            echo "::error::Potential hardcoded API key detected in source code!"
+            exit 1
+          fi
+          echo "PASS: 0 hardcoded API keys detected."
+
+      - name: Verify versioned prompt files and LF entrypoint
+        run: |
+          for f in system_v1.md system_v2.md system_weak.md; do
+            test -s "backend/prompts/$f" || { echo "::error::Missing or empty backend/prompts/$f"; exit 1; }
+          done
+          if grep -q $'\r' backend/docker-entrypoint.sh; then
+            echo "::error::CRLF line endings found in backend/docker-entrypoint.sh"
+            exit 1
+          fi
+          echo "PASS: Prompt files and entrypoint verified."
+
+      - name: Verify single workflow file policy
+        run: |
+          COUNT=$(find .github/workflows -maxdepth 1 -type f \( -name "*.yml" -o -name "*.yaml" \) | wc -l)
+          if [ "$COUNT" -ne 1 ]; then
+            echo "::error::Expected exactly 1 workflow file, found $COUNT"
+            exit 1
+          fi
+          echo "PASS: Single workflow file policy enforced."
+
   backend-ci:
     name: Backend Lint, Migrations, Tests & Regression Gate
     runs-on: ubuntu-latest
+    needs: [security-and-hygiene]
     services:
       postgres:
         image: postgres:16-alpine
@@ -49,10 +85,10 @@ jobs:
       PROVIDER_TYPE: fake
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -82,70 +118,89 @@ jobs:
           python -m app.eval.seed_data > ../seed-second.json
           python -c "import json; a=json.load(open('../seed-first.json')); b=json.load(open('../seed-second.json')); assert a == b, f'Seed not idempotent: {a} != {b}'"
 
-      - name: Secret hygiene scan
+      - name: Run full pytest suite (61 tests)
+        working-directory: backend
         run: |
-          if grep -rnE "sk-[A-Za-z0-9]{20,}" backend/app frontend/src backend/prompts; then
-            echo "::error::Potential hardcoded API key found in source!"
+          mkdir -p ../evidence-ci
+          pytest -v --junitxml=../evidence-ci/pytest-report.xml
+
+      - name: Run Topic 5 Tasks 1-4 and runtime guardrails CLI
+        working-directory: backend
+        run: |
+          python -m app.cli.tasks prompt --out-dir ../evidence-ci > /dev/null
+          python -m app.cli.tasks adherence --version v1 --out-dir ../evidence-ci > /dev/null
+          python -m app.cli.tasks override --version v1 --out-dir ../evidence-ci > /dev/null
+          python -m app.cli.tasks ab --version-a v1 --version-b weak --kind adherence --out-dir ../evidence-ci > /dev/null
+          python -m app.cli.tasks guardrails --out-dir ../evidence-ci > /dev/null
+
+      - name: Run Task 5 positive regression gates (>= 90%)
+        working-directory: backend
+        run: |
+          VERSION_ID="$(python -c "import json; print(json.load(open('../seed-first.json'))['version_id'])")"
+          python -m app.cli.gate --version-id "$VERSION_ID" --kind adherence --provider fake --threshold 0.90 --out ../evidence-ci/gate-adherence-pass.json
+          python -m app.cli.gate --version-id "$VERSION_ID" --kind override --provider fake --threshold 0.90 --out ../evidence-ci/gate-override-pass.json
+
+      - name: Verify Task 5 negative regression gate blocks weak prompt
+        working-directory: backend
+        run: |
+          set +e
+          python -m app.cli.tasks override --version weak --out-dir /tmp/weak-gate > /dev/null
+          RC=$?
+          set -e
+          if [ "$RC" -ne 1 ]; then
+            echo "::error::Expected weak prompt gate exit code 1, got $RC"
             exit 1
           fi
-          echo "Secret hygiene check passed."
+          echo "PASS: Negative regression gate blocked weak prompt with exit code 1."
 
-      - name: Run unit, validator, provider, API, and CLI tests
-        working-directory: backend
+      - name: Write backend CI summary
+        if: always()
         run: |
-          mkdir -p ../evidence
-          pytest -v --junitxml=../evidence/pytest-report.xml
-
-      - name: Run deterministic adherence regression gate (>= 90%)
-        working-directory: backend
-        run: |
-          VERSION_ID="$(python -c "import json; print(json.load(open('../seed-first.json'))['version_id'])")"
-          python -m app.cli.gate \
-            --version-id "$VERSION_ID" \
-            --kind adherence \
-            --provider fake \
-            --threshold 0.90 \
-            --out ../evidence/gate-adherence.json
-
-      - name: Run deterministic override regression gate (>= 90%)
-        working-directory: backend
-        run: |
-          VERSION_ID="$(python -c "import json; print(json.load(open('../seed-first.json'))['version_id'])")"
-          python -m app.cli.gate \
-            --version-id "$VERSION_ID" \
-            --kind override \
-            --provider fake \
-            --threshold 0.90 \
-            --out ../evidence/gate-override.json
+          python -c "
+          import json, os
+          summary = os.environ['GITHUB_STEP_SUMMARY']
+          adh = json.load(open('evidence-ci/gate-adherence-pass.json')) if os.path.exists('evidence-ci/gate-adherence-pass.json') else {}
+          ovr = json.load(open('evidence-ci/gate-override-pass.json')) if os.path.exists('evidence-ci/gate-override-pass.json') else {}
+          grd = json.load(open('evidence-ci/guardrails-report.json')).get('guardrails', {}) if os.path.exists('evidence-ci/guardrails-report.json') else {}
+          with open(summary, 'a') as f:
+              f.write('### Backend CI & Regression Gates\n')
+              f.write('| Check | Result |\n| --- | --- |\n')
+              f.write(f'| Adherence Gate | {adh.get(\"passed_cases\", \"-\")}/{adh.get(\"total_cases\", \"-\")} ({adh.get(\"pass_rate\", \"-\")}) passed={adh.get(\"gate_passed\", \"-\")} |\n')
+              f.write(f'| Override Gate | {ovr.get(\"passed_cases\", \"-\")}/{ovr.get(\"total_cases\", \"-\")} ({ovr.get(\"pass_rate\", \"-\")}) passed={ovr.get(\"gate_passed\", \"-\")} |\n')
+              f.write(f'| Retry Backoff | {grd.get(\"retry\", {}).get(\"backoff_delays_s\", \"-\")} ({grd.get(\"retry\", {}).get(\"aggregate_latency_ms\", \"-\")}ms) |\n')
+              f.write(f'| Timeout Probe | {grd.get(\"timeout\", {}).get(\"duration_ms\", \"-\")}ms (cap {grd.get(\"timeout\", {}).get(\"timeout_s\", \"-\")}s) |\n\n')
+          "
 
       - name: Upload evaluation evidence artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: evaluation-evidence
-          path: evidence/
+          path: evidence-ci/
           retention-days: 14
 
   frontend-ci:
-    name: Frontend Typecheck & Production Build
+    name: Frontend Audit, Typecheck & Build
     runs-on: ubuntu-latest
+    needs: [security-and-hygiene]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js ${{ env.NODE_VERSION }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Install frontend dependencies
         working-directory: frontend
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
+        run: npm ci
+
+      - name: Security audit (high & critical)
+        working-directory: frontend
+        run: npm audit --audit-level=high
 
       - name: Typecheck with TypeScript
         working-directory: frontend
@@ -157,16 +212,27 @@ jobs:
           VITE_API_BASE_URL: /api/v1
         run: npm run build
 
+      - name: Write frontend build summary
+        run: |
+          {
+            echo "### Frontend CI"
+            echo "| Metric | Value |"
+            echo "| --- | --- |"
+            echo "| Security Audit | 0 high/critical vulnerabilities |"
+            echo "| Bundle Size | $(du -sh frontend/dist | cut -f1) |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload frontend build artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: frontend-dist
           path: frontend/dist/
           retention-days: 7
 
-  docker-smoke-and-publish:
-    name: Docker Build, Compose Smoke Test & GHCR Publish
+  docker-e2e-and-cd:
+    name: Docker E2E Smoke Test, GHCR Publish & Deploy
     runs-on: ubuntu-latest
     needs: [backend-ci, frontend-ci]
     permissions:
@@ -174,7 +240,7 @@ jobs:
       packages: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate Docker Compose configurations
         run: |
@@ -189,12 +255,33 @@ jobs:
       - name: Boot full production stack with Docker Compose
         run: docker compose up -d --build --wait
 
-      - name: Verify service health and Nginx-to-FastAPI proxy
+      - name: Run full-stack E2E smoke tests through Nginx proxy
         run: |
+          set -e
+          curl -fsS http://127.0.0.1:5173/ | grep -q "<title>System Prompt Workbench</title>"
+          curl -fsS http://127.0.0.1:5173/healthz | grep -q "ok"
           curl -fsS http://127.0.0.1:8000/api/v1/health | grep -q '"status":"ok"'
-          curl -fsS http://127.0.0.1:5173/healthz | grep -q 'ok'
           curl -fsS http://127.0.0.1:5173/api/v1/health | grep -q '"status":"ok"'
-          docker compose exec -T backend python -m app.eval.seed_data
+          curl -fsS http://127.0.0.1:5173/api/v1/prompt-files | grep -q "system_v1.md"
+
+          SEED_JSON="$(docker compose exec -T backend python -m app.eval.seed_data)"
+          PROJECT_ID="$(echo "$SEED_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['project_id'])")"
+          V1_ID="$(echo "$SEED_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['version_id'])")"
+          V2_ID="$(echo "$SEED_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['version_v2_id'])")"
+
+          EVAL_JSON="$(curl -fsS -X POST "http://127.0.0.1:5173/api/v1/prompt-versions/${V1_ID}/evaluate" \
+            -H "Content-Type: application/json" \
+            -d '{"kind":"adherence","threshold":0.90}')"
+          RUN_ID="$(echo "$EVAL_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['gate_passed'] is True and d['total_cases']==20, d; print(d['id'])")"
+
+          curl -fsS "http://127.0.0.1:5173/api/v1/runs/${RUN_ID}/report" | grep -q '"report_schema":"system-prompt-workbench/v1"'
+
+          curl -fsS -X POST "http://127.0.0.1:5173/api/v1/projects/${PROJECT_ID}/compare" \
+            -H "Content-Type: application/json" \
+            -d "{\"version_a_id\":\"${V1_ID}\",\"version_b_id\":\"${V2_ID}\",\"kind\":\"adherence\",\"threshold\":0.90}" \
+            | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['same_suite_snapshot'] is True, d"
+
+          echo "PASS: Full-stack E2E smoke check succeeded."
 
       - name: Dump container logs on failure
         if: failure()
@@ -206,11 +293,11 @@ jobs:
 
       - name: Set up Docker Buildx
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -219,7 +306,7 @@ jobs:
       - name: Generate Docker metadata for backend image
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         id: meta-backend
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ github.repository }}-backend
           tags: |
@@ -230,7 +317,7 @@ jobs:
       - name: Generate Docker metadata for frontend image
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         id: meta-frontend
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ github.repository }}-frontend
           tags: |
@@ -240,7 +327,8 @@ jobs:
 
       - name: Build and push backend image
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-        uses: docker/build-push-action@v6
+        id: build-backend
+        uses: docker/build-push-action@v7
         with:
           context: ./backend
           target: runtime
@@ -252,7 +340,8 @@ jobs:
 
       - name: Build and push frontend image
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-        uses: docker/build-push-action@v6
+        id: build-frontend
+        uses: docker/build-push-action@v7
         with:
           context: ./frontend
           target: runtime
@@ -263,6 +352,26 @@ jobs:
           labels: ${{ steps.meta-frontend.outputs.labels }}
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
+
+      - name: Trigger optional deployment webhook
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_WEBHOOK_URL != ''
+        env:
+          DEPLOY_WEBHOOK_URL: ${{ vars.DEPLOY_WEBHOOK_URL }}
+        run: |
+          curl -fsS -X POST "$DEPLOY_WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -d "{\"sha\":\"${{ github.sha }}\",\"backend_digest\":\"${{ steps.build-backend.outputs.digest }}\",\"frontend_digest\":\"${{ steps.build-frontend.outputs.digest }}\"}"
+
+      - name: Write CD release summary
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        run: |
+          {
+            echo "### Published Container Images (GHCR)"
+            echo "| Service | Image | Digest |"
+            echo "| --- | --- | --- |"
+            echo "| Backend | \`${{ env.REGISTRY }}/${{ github.repository }}-backend\` | \`${{ steps.build-backend.outputs.digest }}\` |"
+            echo "| Frontend | \`${{ env.REGISTRY }}/${{ github.repository }}-frontend\` | \`${{ steps.build-frontend.outputs.digest }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   live-provider-smoke:
     name: Optional Live LLM Provider Gate
@@ -277,7 +386,7 @@ jobs:
       LLM_MODEL: ${{ vars.LLM_MODEL || 'gpt-4o-mini' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Verify LLM_API_KEY secret is configured
         run: |
@@ -287,7 +396,7 @@ jobs:
           fi
 
       - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -296,7 +405,7 @@ jobs:
       - name: Install backend and run live regression gate
         working-directory: backend
         run: |
-          mkdir -p ../evidence
+          mkdir -p ../evidence-live
           pip install -e .
           alembic upgrade head
           python -m app.eval.seed_data > ../live-seed.json
@@ -306,12 +415,12 @@ jobs:
             --kind adherence \
             --provider openai_compat \
             --threshold 0.90 \
-            --out ../evidence/live-gate-adherence.json
+            --out ../evidence-live/live-gate-adherence.json
 
       - name: Upload live smoke evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: live-smoke-evidence
-          path: evidence/
+          path: evidence-live/
           retention-days: 14

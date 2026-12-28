@@ -56,17 +56,18 @@ A single workflow (`System Prompt Workbench CI/CD`) orchestrates validation, tes
 
 ```mermaid
 flowchart LR
-    T["push (main / v*) | PR (main) | workflow_dispatch"] --> B["backend-ci"]
-    T --> F["frontend-ci"]
-    B --> D["docker-smoke-and-publish"]
+    T["push (main / v*) | PR (main) | workflow_dispatch"] --> S["security-and-hygiene"]
+    S --> B["backend-ci"]
+    S --> F["frontend-ci"]
+    B --> D["docker-e2e-and-cd"]
     F --> D
     B --> L["live-provider-smoke (manual)"]
     F --> L
 ```
 
 ### Triggers & Controls
-- `push` to `main` and semver tags `v*.*.*` — runs full CI + Compose smoke test + publishes images to GHCR.
-- `pull_request` to `main` — runs full CI + Compose smoke test (no registry push).
+- `push` to `main` and semver tags `v*.*.*` — runs full CI + Compose E2E smoke test + publishes images to GHCR (+ optional `DEPLOY_WEBHOOK_URL` trigger).
+- `pull_request` to `main` — runs full CI + Compose E2E smoke test (no registry push).
 - `workflow_dispatch` — supports boolean input `run_live_smoke` (default `false`) to run the live OpenAI-compatible regression gate.
 - `concurrency` cancels superseded runs on the same branch/PR ref.
 
@@ -74,9 +75,10 @@ flowchart LR
 
 | Job | Responsibilities | Artifacts / Output |
 | --- | --- | --- |
-| `backend-ci` | Postgres 16 service, `ruff check app tests`, Alembic `upgrade -> downgrade -> upgrade`, idempotent seed check, full `pytest` suite, deterministic `adherence` & `override` gates (`>= 0.90`). | `evaluation-evidence` (14 days): `pytest-report.xml`, `gate-adherence.json`, `gate-override.json` |
-| `frontend-ci` | Node 20 install, `npx tsc --noEmit`, production `npm run build` with `VITE_API_BASE_URL=/api/v1`. | `frontend-dist` (7 days): `frontend/dist/` |
-| `docker-smoke-and-publish` | Validates both Compose files, boots full production stack with `PROVIDER_TYPE=fake`, checks backend health, frontend `/healthz`, Nginx `/api/v1/health` proxy, and runs `seed_data`. On `push` to `main`/`v*`, builds & pushes `backend` and `frontend` images to GHCR with GHA layer caching. | `ghcr.io/<owner>/<repo>-backend` and `ghcr.io/<owner>/<repo>-frontend` (`latest`, `sha-<short>`, semver tags) |
+| `security-and-hygiene` | Secret regex scan, prompt file presence check, LF line-ending check on `docker-entrypoint.sh`, single-workflow-file enforcement. | Pass/fail gate |
+| `backend-ci` | Postgres 16 service, `ruff check app tests`, Alembic `upgrade -> downgrade -> upgrade`, idempotent seed check, full `pytest` suite, Topic 5 `app.cli.tasks` + guardrails run, positive adherence/override gates (`>= 0.90`), negative weak-prompt gate (`exit 1`), step summary table. | `evaluation-evidence` (14 days) |
+| `frontend-ci` | Node 20 `npm ci` (cached), `npm audit --audit-level=high`, `npx tsc --noEmit`, production `npm run build` with `VITE_API_BASE_URL=/api/v1`, step summary. | `frontend-dist` (7 days) |
+| `docker-e2e-and-cd` | Validates both Compose files, boots production stack (`PROVIDER_TYPE=fake`), runs full-stack E2E smoke tests through Nginx (`/`, `/healthz`, `/api/v1/health`, `/api/v1/prompt-files`, `seed_data`, `/evaluate`, `/runs/{id}/report`, `/compare`). On `push` to `main`/`v*`, builds & pushes images to GHCR with digests and triggers optional `DEPLOY_WEBHOOK_URL`. | `ghcr.io/<owner>/<repo>-backend` and `ghcr.io/<owner>/<repo>-frontend` (`latest`, `sha-<short>`, semver tags) |
 | `live-provider-smoke` | Runs only on manual dispatch with `run_live_smoke=true`. Validates `LLM_API_KEY`, runs live `openai_compat` adherence gate (`>= 0.90`) against isolated SQLite DB. | `live-smoke-evidence` (14 days) |
 
 ## 4. Required GitHub Secrets & Variables
